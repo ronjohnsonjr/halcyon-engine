@@ -9,6 +9,41 @@
 
 ## VALIDATED FINDINGS
 
+### 0. CRITICAL — `.po` Plural-Forms header → Expression → GDScript RCE
+
+| Field | Value |
+| --- | --- |
+| **Severity** | Critical |
+| **Location** | `core/string/plural_rules.cpp` |
+| **Title** | Untrusted translation Plural-Forms evaluated as full Expression (code execution) |
+
+**Description**  
+`.po` loaders store the `Plural-Forms` header without gettext-grammar validation (`translation_loader_po.cpp`). On first plural lookup, `PluralRules` parses/evaluates the rule with the general `Expression` engine, which can call any Variant utility — including `bytes_to_var_with_objects()`. Deserializing a crafted `GDScript` object sets `script/source` and runs a static initializer. Publicly disclosed 2026-10-26; still present in this 4.7 beta tree (fix PRs not merged).
+
+**Impact**  
+Arbitrary GDScript in the editor or exported game process when a pluralized string is translated after loading a malicious `.po` (AssetLib pack, community translation, project ZIP). Exceeds “data-only translation” trust; chains with Zip Slip / AssetLib installs that drop `.po` files.
+
+**Attack path**
+1. Attacker ships `.po` with `Plural-Forms: nplurals=2; plural=bytes_to_var_with_objects(<PackedByteArray of GDScript Variant>);`.
+2. Victim installs via AssetLib / project ZIP / loads community translation.
+3. Loader stores override (`set_plural_rules_override`).
+4. `tr_n` → `PluralRules::parse` → `Expression::parse/execute` → utility `bytes_to_var_with_objects`.
+5. GDScript compiles; `_static_init` runs as the process user.
+
+**Evidence**
+- `core/io/translation_loader_po.cpp:113-116` / `:229+` — header stored unsanitized  
+- `core/string/plural_rules.cpp:40-46` — Expression parse/execute  
+- `core/variant/variant_utility.cpp:1107,1770` — `bytes_to_var_with_objects` registered  
+- Matches oss-security 2026-10-26 disclosure (unpatched through 4.7.2)
+
+**Remediation**  
+Evaluate Plural-Forms with a gettext-only arithmetic subset (no utility/method calls), or deny-list dangerous utilities at this call site (upstream PRs #123130 / #123857).
+
+**Why existing controls fail**  
+No grammar allowlist; Expression global scope is intentionally powerful and is reused here for what should be pure data.
+
+---
+
 ### 1. CRITICAL — Editor File Server binds all interfaces with empty default password
 
 | Field | Value |
@@ -236,6 +271,7 @@ Hash infrastructure exists but is unused for the releases API path.
 
 | # | Severity | Title |
 | --- | --- | --- |
+| 0 | Critical | `.po` Plural-Forms → Expression → GDScript RCE |
 | 1 | Critical | File server `*:port` + empty password → full project exfil |
 | 2 | High | Asset installer Zip Slip |
 | 3 | High | Project ZIP installer Zip Slip |
@@ -243,4 +279,6 @@ Hash infrastructure exists but is unused for the releases API path.
 | 5 | High | Unauthenticated always-on DAP → launch + evaluate |
 | 6 | Medium | AssetLib SHA-256 never applied for releases |
 
-Highest priority remediations: (1) file-server bind + mandatory password, (2–3) zip path containment, (4–5) debugger/DAP authentication tokens.
+Highest priority remediations: (0) Plural-Forms gettext-only evaluator, (1) file-server bind + mandatory password, (2–3) zip path containment, (4–5) debugger/DAP authentication tokens.
+
+**Note:** Separate known High CVEs in this tree (HDR RLE OOB, binary resource negative string length, OptimizedTranslation OOB) are file-format issues outside the eight requested network/debugger surfaces and are not re-validated here.
